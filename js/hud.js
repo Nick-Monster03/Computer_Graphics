@@ -1,11 +1,12 @@
-const W = 300;   
-const H = 166;
+const W = 320;
+const H = 182;
 
 const KEYBOARD_LINES = [
   ['W / S', 'avanti / indietro'],
   ['A / D', 'vira a sinistra / destra'],
-  ['↑ / ↓', 'sali / scendi'],
-  ['Mouse', 'trascina: ruota   rotella: zoom'],
+  ['Freccia su / Freccia giù', 'sali / scendi'],
+  ['Trascina mouse', 'ruota la camera'],
+  ['Rotellina mouse', 'zoom'],
 ];
 
 const TOUCH_LINES = [
@@ -65,19 +66,19 @@ export function createHud(canvas, isTouchDevice) {
       ctx.fillText(keys, 10, y);
       ctx.font = '12px sans-serif';
       ctx.fillStyle = '#cfe8f5';
-      ctx.fillText(action, 100, y);
+      ctx.fillText(action, 170, y);
       y += 16;
     }
 
     // linea di separazione
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
     ctx.beginPath();
-    ctx.moveTo(10, 96.5);
-    ctx.lineTo(W - 10, 96.5);
+    ctx.moveTo(10, 112.5);
+    ctx.lineTo(W - 10, 112.5);
     ctx.stroke();
 
     // indicatori
-    drawBar(114, 'Velocità', state.speed.toFixed(1) + ' m/s', state.speed / state.maxSpeed);
-    drawBar(142, 'Altezza dal fondo', state.height.toFixed(1) + ' m', state.height / state.maxHeight);
+    drawBar(130, 'Velocità', state.speed.toFixed(1) + ' m/s', state.speed / state.maxSpeed);
+    drawBar(158, 'Altezza dal fondo', state.height.toFixed(1) + ' m', state.height / state.maxHeight);
   };
 }

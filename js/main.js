@@ -301,7 +301,7 @@ dat.GUI.TEXT_CLOSED = 'Nascondi pannello';
 dat.GUI.TEXT_OPEN   = 'Mostra pannello';
 
 // dispositivo touch: pannello più stretto e chiuso all'avvio, pulsanti di guida visibili
-const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+const isTouchDevice = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
 if (isTouchDevice) document.body.classList.add('touch');
 
 const gui = new dat.GUI({ width: Math.min(320, window.innerWidth - 20) });
@@ -320,10 +320,7 @@ waterFolder.open();
 // pannello di controllo 2D: canvas sovrapposto alla scena, si mostra e nasconde dal menu'
 const hudCanvas = document.getElementById('hudCanvas');
 const drawHud = createHud(hudCanvas, isTouchDevice);
-const hudControls = { visibile: true };
-gui.add(hudControls, 'visibile').name('Pannello comandi').onChange((v) => {
-  hudCanvas.style.display = v ? 'block' : 'none';
-});
+
 
 function getLightDirection() {
   const e = degToRad(lightControls.elevazione);
@@ -364,7 +361,7 @@ function SubInit() {
   attritoX = 0.8;    
   attritoY = 0.995;  
 
-  // Nota: vel max = accMax*attritoZ / (1-attritoZ)  (~0.22 unita'/passo = ~13 unita'/s)
+  // Nota: vel max = accMax*attritoZ / (1-attritoZ)  (0.22 unita'/passo = 13 unita'/s)
 
   raggioElica = 0.5; 
 
@@ -538,7 +535,7 @@ async function main() {
     loadShaderSource('shaders/basic.frag.glsl'),
     loadShaderSource('shaders/seafloor.vert.glsl'),
     loadShaderSource('shaders/seafloor.frag.glsl'),
-    loadTexture('js/resources/images/color.jpg')
+    loadTexture('textures/color.jpg')
   ]);
 
   const program = webglUtils.createProgramFromSources(gl, [vertSource, fragSource], null, null, shaderError);
@@ -637,14 +634,14 @@ async function main() {
       accumulator -= deltaTimeFisica;
     }
 
-    if (hudControls.visibile) {
-      drawHud({
-        speed: Math.hypot(vx, vy, vz) / deltaTimeFisica,
-        maxSpeed: accMax * attritoZ / (1 - attritoZ) / deltaTimeFisica,
-        height: py - pyMin,
-        maxHeight: pyMax - pyMin,
-      });
-    }
+    
+    drawHud({
+      speed: Math.hypot(vx, vy, vz) / deltaTimeFisica,
+      maxSpeed: accMax * attritoZ / (1 - attritoZ) / deltaTimeFisica,
+      height: py - pyMin,
+      maxHeight: pyMax - pyMin,
+    });
+    
 
     if (resizeCanvasToDisplaySize()) {
       gl.viewport(0, 0, canvas.width, canvas.height);
