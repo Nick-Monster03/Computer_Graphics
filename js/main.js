@@ -382,7 +382,7 @@ waterFolder.add(lightControls, 'ambiente', 0, 1).name('Luce diffusa');
 waterFolder.add(lightControls, 'densitaNebbia', 0, 0.06).name('Torbidità');
 waterFolder.open();
 
-const advancedFolder = gui.addFolder('Rendering avanzato');
+const advancedFolder = gui.addFolder('Effetti');
 advancedFolder.add(lightControls, 'ombre').name('Ombre');
 advancedFolder.add(lightControls, 'nebbia').name('Nebbia');
 advancedFolder.open();
@@ -820,6 +820,7 @@ async function main() {
 
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      
       // stencil: ogni pixel scurito una volta sola
       gl.enable(gl.STENCIL_TEST);
       gl.stencilFunc(gl.EQUAL, 0, 0xFF);
