@@ -12,18 +12,14 @@ uniform vec3 uViewWorldPosition;
 
 out vec3 vNormal;
 out vec3 vSurfaceToView;
-out vec3 vPositionEye;
 out vec2 vTexCoord;
-out float vWorldY;                      
 
 void main() {
     vec4 worldPosition = uModelMatrix * vec4(aPosition, 1.0);
 
     vNormal        = mat3(uNormalMatrix) * aNormal;
     vSurfaceToView = uViewWorldPosition - worldPosition.xyz;
-    vPositionEye   = (uViewMatrix * worldPosition).xyz;
     vTexCoord      = aTexCoord;
-    vWorldY        = worldPosition.y;   
 
     gl_Position = uProjectionMatrix * uViewMatrix * worldPosition;
 }

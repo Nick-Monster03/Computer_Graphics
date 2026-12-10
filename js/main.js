@@ -2,7 +2,7 @@ import { createGrid } from './geometry.js';
 import { createHud } from './hud.js';
  
 const canvas = document.getElementById('glCanvas');
-const gl = canvas.getContext('webgl2');
+const gl = canvas.getContext('webgl2', { stencil: true });
  
 if (!gl) {
   alert('WebGL2 non disponibile su questo browser. Prova con Chrome aggiornato.');
@@ -85,6 +85,64 @@ function createFloorVAO(mesh) {
   return vao;
 }
  
+
+// rettangolo a tutto schermo per la passata della nebbia
+function createScreenQuad() {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+
+  const posBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+    -1, -1,   1, -1,  -1,  1,
+    -1,  1,   1, -1,   1,  1,
+  ]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(ATTRIB_POSITION);
+  gl.vertexAttribPointer(ATTRIB_POSITION, 2, gl.FLOAT, false, 0, 0);
+
+  gl.bindVertexArray(null);
+  return vao;
+}
+
+// framebuffer della scena: texture colore + depth texture
+const sceneTarget = { framebuffer: null, color: null, depth: null, width: 0, height: 0 };
+
+function setNearestClamp() {
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+// ricrea le texture solo se il canvas cambia dimensione
+function updateSceneTarget() {
+  if (sceneTarget.width === canvas.width && sceneTarget.height === canvas.height) return;
+
+  if (!sceneTarget.framebuffer) {
+    sceneTarget.framebuffer = gl.createFramebuffer();
+    sceneTarget.color = gl.createTexture();
+    sceneTarget.depth = gl.createTexture();
+  }
+  sceneTarget.width = canvas.width;
+  sceneTarget.height = canvas.height;
+
+  gl.bindTexture(gl.TEXTURE_2D, sceneTarget.color);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, canvas.width, canvas.height, 0,
+                gl.RGBA, gl.UNSIGNED_BYTE, null);
+  setNearestClamp();
+
+  // depth + stencil
+  gl.bindTexture(gl.TEXTURE_2D, sceneTarget.depth);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH24_STENCIL8, canvas.width, canvas.height, 0,
+                gl.DEPTH_STENCIL, gl.UNSIGNED_INT_24_8, null);
+  setNearestClamp();
+  gl.bindTexture(gl.TEXTURE_2D, null);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sceneTarget.framebuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTarget.color, 0);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.TEXTURE_2D, sceneTarget.depth, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
 
 function loadTexture(url) {
   return new Promise((resolve, reject) => {
@@ -287,14 +345,21 @@ function getCameraPosition() {
 
 const FOG_COLOR     = [0.0, 0.15, 0.25];   
 const LIGHT_COLOR   = [0.85, 0.95, 1.0];   
-const AMBIENT_COLOR = [0.4, 0.6, 0.75];    
+const AMBIENT_COLOR = [0.4, 0.6, 0.75];
+
+const NEAR = 0.1;
+const FAR = 250;
+const SHADOW_LIFT = 0.02;  // ombre appena sopra la sabbia (z-fighting)
+const SHADOW_ALPHA = 0.4;
 
 const lightControls = {
-  elevazione: 54,         
-  azimut: 111,             
+  elevazione: 54,
+  azimut: 111,
   intensita: 0.6,
   ambiente: 0.71,
   densitaNebbia: 0.048,
+  ombre: true,
+  nebbia: true,
 };
 
 dat.GUI.TEXT_CLOSED = 'Nascondi pannello';
@@ -317,6 +382,11 @@ waterFolder.add(lightControls, 'ambiente', 0, 1).name('Luce diffusa');
 waterFolder.add(lightControls, 'densitaNebbia', 0, 0.06).name('Torbidità');
 waterFolder.open();
 
+const advancedFolder = gui.addFolder('Rendering avanzato');
+advancedFolder.add(lightControls, 'ombre').name('Ombre');
+advancedFolder.add(lightControls, 'nebbia').name('Nebbia');
+advancedFolder.open();
+
 // pannello di controllo 2D: canvas sovrapposto alla scena, si mostra e nasconde dal menu'
 const hudCanvas = document.getElementById('hudCanvas');
 const drawHud = createHud(hudCanvas, isTouchDevice);
@@ -330,6 +400,22 @@ function getLightDirection() {
 
 function scaleColor(color, k) {
   return color.map(c => c * k);
+}
+
+// ombre su piani: L = luce (w = 0 se direzionale), n = normale del piano, Q = punto del piano
+function shadowMatrix(L, n, Q) {
+  const d = -(n[0] * Q[0] + n[1] * Q[1] + n[2] * Q[2]);
+  const dot = n[0] * L[0] + n[1] * L[1] + n[2] * L[2] + d * L[3];
+  const plane = [n[0], n[1], n[2], d];
+
+  const m = new Float32Array(16);
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      // column-major come m4
+      m[col * 4 + row] = (row === col ? dot : 0) - L[row] * plane[col];
+    }
+  }
+  return m;
 }
 
 let px, py, pz, facing;  // posizione e orientamento
@@ -530,16 +616,23 @@ function getUniforms(program, names) {
 }
 
 async function main() {
-  const [vertSource, fragSource, floorVertSource, floorFragSource, sandTexture] = await Promise.all([
+  const [vertSource, fragSource, floorVertSource, floorFragSource,
+         shadowVertSource, shadowFragSource, fogVertSource, fogFragSource, sandTexture] = await Promise.all([
     loadShaderSource('shaders/basic.vert.glsl'),
     loadShaderSource('shaders/basic.frag.glsl'),
     loadShaderSource('shaders/seafloor.vert.glsl'),
     loadShaderSource('shaders/seafloor.frag.glsl'),
+    loadShaderSource('shaders/shadow.vert.glsl'),
+    loadShaderSource('shaders/shadow.frag.glsl'),
+    loadShaderSource('shaders/fog.vert.glsl'),
+    loadShaderSource('shaders/fog.frag.glsl'),
     loadTexture('textures/color.jpg')
   ]);
 
   const program = webglUtils.createProgramFromSources(gl, [vertSource, fragSource], null, null, shaderError);
   const floorProgram = webglUtils.createProgramFromSources(gl, [floorVertSource, floorFragSource], null, null, shaderError);
+  const shadowProgram = webglUtils.createProgramFromSources(gl, [shadowVertSource, shadowFragSource], null, null, shaderError);
+  const fogProgram = webglUtils.createProgramFromSources(gl, [fogVertSource, fogFragSource], null, null, shaderError);
 
   const sub = await loadObjMesh('models/sottomarino.obj');
   const prop = await loadObjMesh('models/elica.obj');
@@ -586,19 +679,22 @@ async function main() {
   const subU = getUniforms(program, [
     'uProjectionMatrix', 'uViewMatrix', 'uModelMatrix', 'uNormalMatrix',
     'uViewWorldPosition', 'uLightDirection', 'uLightColor', 'uAmbientColor',
-    'uDiffuseColor', 'uSpecularColor', 'uShininess', 'uTexture', 'uFogColor', 'uFogDensity',
-    'uFloorY',
+    'uDiffuseColor', 'uSpecularColor', 'uShininess', 'uTexture',
   ]);
   const floorU = getUniforms(floorProgram, [
     'uProjectionMatrix', 'uViewMatrix', 'uModelMatrix', 'uNormalMatrix',
     'uSandTexture', 'uLightDirection', 'uLightColor', 'uAmbientColor',
-    'uFogColor', 'uFogDensity', 'uRocks', 'uRockCount',
+  ]);
+  const shadowU = getUniforms(shadowProgram, [
+    'uProjectionMatrix', 'uViewMatrix', 'uModelMatrix', 'uShadowMatrix', 'uShadowAlpha',
+  ]);
+  const fogU = getUniforms(fogProgram, [
+    'uColorTexture', 'uDepthTexture', 'uFogColor', 'uFogDensity', 'uNear', 'uFar',
   ]);
 
-  // rocce per l'ombra di contatto sulla sabbia: (x, z, raggio) in un unico array
-  const rockShadowData = new Float32Array(obstacles.flatMap(o => [o.x, o.z, o.radius / 0.9]));
+  const screenVAO = createScreenQuad();
 
-  gl.clearColor(...FOG_COLOR, 1.0); 
+  gl.clearColor(...FOG_COLOR, 1.0);
   gl.enable(gl.DEPTH_TEST);
 
   SubInit();
@@ -613,6 +709,12 @@ async function main() {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, mesh.texture);
     gl.uniform1i(subU.uTexture, 0);
+    gl.bindVertexArray(mesh.vao);
+    gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
+  }
+
+  function drawShadow(mesh, modelMatrix) {
+    gl.uniformMatrix4fv(shadowU.uModelMatrix, false, modelMatrix);
     gl.bindVertexArray(mesh.vao);
     gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
   }
@@ -647,10 +749,17 @@ async function main() {
       gl.viewport(0, 0, canvas.width, canvas.height);
     }
 
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    // con la nebbia attiva la scena va prima nel framebuffer
+    const fogOn = lightControls.nebbia;
+    if (fogOn) {
+      updateSceneTarget();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sceneTarget.framebuffer);
+    }
+
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
     const aspect = canvas.width / canvas.height;
-    const projectionMatrix = m4.perspective(degToRad(45), aspect, 0.1, 250); 
+    const projectionMatrix = m4.perspective(degToRad(45), aspect, NEAR, FAR);
 
     const cameraPosition = getCameraPosition();
     const cameraMatrix = m4.lookAt(cameraPosition, cameraTarget, cameraUp);
@@ -667,9 +776,6 @@ async function main() {
     gl.uniform3fv(subU.uLightDirection, lightDirection);
     gl.uniform3fv(subU.uLightColor, lightColor);
     gl.uniform3fv(subU.uAmbientColor, ambientColor);
-    gl.uniform3fv(subU.uFogColor, FOG_COLOR);
-    gl.uniform1f(subU.uFogDensity, lightControls.densitaNebbia);
-    gl.uniform1f(subU.uFloorY, FLOOR_Y);
 
     let modelMatrix = m4.identity();
     modelMatrix = m4.translate(modelMatrix, px, py, pz);
@@ -691,10 +797,6 @@ async function main() {
     gl.uniform3fv(floorU.uLightDirection, lightDirection);
     gl.uniform3fv(floorU.uLightColor, lightColor);
     gl.uniform3fv(floorU.uAmbientColor, ambientColor);
-    gl.uniform3fv(floorU.uFogColor, FOG_COLOR);
-    gl.uniform1f(floorU.uFogDensity, lightControls.densitaNebbia);
-    gl.uniform3fv(floorU.uRocks, rockShadowData);
-    gl.uniform1i(floorU.uRockCount, obstacles.length);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, sandTexture);
@@ -703,6 +805,65 @@ async function main() {
     gl.bindVertexArray(floorVAO);
     gl.drawElements(gl.TRIANGLES, floorIndexCount, gl.UNSIGNED_SHORT, 0);
     gl.bindVertexArray(null);
+
+    // ombre su piani
+    if (lightControls.ombre) {
+      const light = [...lightDirection, 0];
+      const planePoint = [0, FLOOR_Y + SHADOW_LIFT, 0];
+      const S = shadowMatrix(light, [0, 1, 0], planePoint);
+
+      gl.useProgram(shadowProgram);
+      gl.uniformMatrix4fv(shadowU.uProjectionMatrix, false, projectionMatrix);
+      gl.uniformMatrix4fv(shadowU.uViewMatrix, false, viewMatrix);
+      gl.uniformMatrix4fv(shadowU.uShadowMatrix, false, S);
+      gl.uniform1f(shadowU.uShadowAlpha, SHADOW_ALPHA);
+
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      // stencil: ogni pixel scurito una volta sola
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilFunc(gl.EQUAL, 0, 0xFF);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+      gl.depthMask(false);
+
+      drawShadow(sub, modelMatrix);
+      drawShadow(prop, propModelMatrix);
+      for (const m of rockModelMatrices) drawShadow(rock, m);
+      drawShadow(plaque, plaqueModelMatrix);
+      gl.bindVertexArray(null);
+
+      gl.depthMask(true);
+      gl.disable(gl.STENCIL_TEST);
+      gl.disable(gl.BLEND);
+    }
+
+    // seconda passata sul canvas per la nebbia
+    if (fogOn) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.DEPTH_TEST);
+
+      gl.useProgram(fogProgram);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, sceneTarget.color);
+      gl.uniform1i(fogU.uColorTexture, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, sceneTarget.depth);
+      gl.uniform1i(fogU.uDepthTexture, 1);
+      gl.uniform3fv(fogU.uFogColor, FOG_COLOR);
+      gl.uniform1f(fogU.uFogDensity, lightControls.densitaNebbia);
+      gl.uniform1f(fogU.uNear, NEAR);
+      gl.uniform1f(fogU.uFar, FAR);
+
+      gl.bindVertexArray(screenVAO);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.bindVertexArray(null);
+
+      // libero le texture prima del frame successivo
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.enable(gl.DEPTH_TEST);
+    }
 
     requestAnimationFrame(render);
   }

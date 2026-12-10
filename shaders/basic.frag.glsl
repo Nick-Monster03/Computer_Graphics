@@ -3,9 +3,7 @@ precision mediump float;
 
 in vec3 vNormal;
 in vec3 vSurfaceToView;
-in vec3 vPositionEye;
-in vec2 vTexCoord;
-in float vWorldY;               
+in vec2 vTexCoord;             
 
 uniform vec3 uLightDirection;
 uniform vec3 uLightColor;
@@ -14,11 +12,7 @@ uniform vec3 uAmbientColor;
 uniform vec3  uDiffuseColor;    // Kd
 uniform vec3  uSpecularColor;   // Ks
 uniform float uShininess;       // Ns
-uniform sampler2D uTexture;     // map_Kd (bianca se il materiale non ha texture)
-
-uniform vec3  uFogColor;
-uniform float uFogDensity;
-uniform float uFloorY;          
+uniform sampler2D uTexture;     // map_Kd (bianca se il materiale non ha texture)        
 
 out vec4 outColor;
 
@@ -40,10 +34,5 @@ void main() {
                + diffuse  * uLightColor * albedo
                + specular * uLightColor * uSpecularColor;
 
-    float contact = mix(0.65, 1.0, smoothstep(0.0, 0.5, vWorldY - uFloorY));
-    color *= contact;
-
-    float f = uFogDensity * length(vPositionEye);
-    float fogFactor = 1.0 - exp(-f * f);
-    outColor = vec4(mix(color, uFogColor, fogFactor), 1.0);
+    outColor = vec4(color, 1.0);
 }
